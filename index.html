@@ -94,8 +94,14 @@
         <!-- Brand & Active Kenyan Car Summary -->
         <div class="flex flex-wrap items-center gap-3">
           <button type="button" onclick="switchTab('start')" class="flex items-center gap-2.5 text-left cursor-pointer group">
-            <div class="w-9 h-9 rounded-xl bg-emerald-600 group-hover:bg-emerald-500 flex items-center justify-center font-extrabold text-white shadow-xs transition shrink-0">
-              GS
+            <div class="w-9 h-9 rounded-xl bg-emerald-600 group-hover:bg-emerald-500 flex items-center justify-center text-white shadow-xs transition shrink-0">
+              <svg class="w-5 h-5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9"></circle>
+                <circle cx="12" cy="12" r="3"></circle>
+                <path d="M12 3v6"></path>
+                <path d="M5.6 15.6l5.2-3"></path>
+                <path d="M18.4 15.6l-5.2-3"></path>
+              </svg>
             </div>
             <div>
               <div class="flex items-center gap-1.5">
@@ -1422,7 +1428,7 @@
     // =========================================================================
     const GARISMART_SETTINGS = {
       // 1. Secret passcode to unlock the hidden Owner Area (?admin=1 or Ctrl+Shift+A)
-      ownerPasscode: 'Qwerty12@#',
+      ownerPasscode: 'Qwerty12',
       // 2. Owner Google accounts allowed to read all customer leads/orders in Firestore
       ownerEmails: ['mainaterry29@gmail.com', 'bldsmartkenya@gmail.com'],
       // 3. Your WhatsApp number in international format (254...)
@@ -1478,13 +1484,8 @@
         ownerXlsx: false,
         bundle: false
       },
-      leads: [
-        { id: 'ld-1', service: 'Pre-Buy Car Inspection', car: '2018 Subaru Forester (Sample)', contact: 'Sample Driver — 0700 000 001', partner: 'DIRECT', date: getPastDate(1) },
-        { id: 'ld-2', service: 'Licensed Mombasa Clearing Agent', car: '2019 Mazda CX-5 (Sample)', contact: 'Sample Importer — 0700 000 002', partner: 'KIAMBU-ROAD-MOTORS', date: getPastDate(2) }
-      ],
-      orders: [
-        { id: 'ord-1', receipt: 'SAMPLE-1950', plan: 'Complete Owner & Yard Bundle (Sample)', amount: 1950, contact: 'sample@garismart.co.ke', partner: 'STIMA-SACCO', date: getPastDate(2) }
-      ],
+      leads: [],
+      orders: [],
       vehicles: [
         {
           id: 'veh-fielder',
@@ -1584,6 +1585,10 @@
       return GARISMART_SETTINGS.ownerEmails.includes(currentUser.email.toLowerCase());
     }
 
+    function hasOwnerFullAccess() {
+      return isOwnerSignedIn() || ownerCrmUnlocked;
+    }
+
     function updateAuthHeaderButton() {
       const btn = document.getElementById('authAccountBtn');
       if (!btn) return;
@@ -1606,6 +1611,7 @@
         if (confirm(`Signed in as ${currentUser.email || currentUser.displayName}. Sign out?`)) {
           fbAuth.signOut().then(() => {
             ownerCloudLoaded = false;
+            refreshAllViews();
             showToast('Signed out');
           });
         }
@@ -1824,6 +1830,8 @@
         const params = new URLSearchParams(window.location.search);
         if (params.get('admin') === '1') {
           showPrivateOwnerGate();
+          const el = document.getElementById('privateOwnerCrmSection');
+          if (el) el.scrollIntoView({ behavior: 'smooth' });
         }
       } catch (e) {}
     }
@@ -1851,7 +1859,8 @@
         document.getElementById('ownerPasscodeInput').value = '';
         showPrivateOwnerGate();
         loadOwnerCloudData();
-        showToast('Owner Area unlocked');
+        refreshAllViews();
+        showToast('Owner Area & unlimited PDFs unlocked');
       } else {
         errBox.textContent = 'Wrong passcode. Check GARISMART_SETTINGS.ownerPasscode in the file.';
         errBox.classList.remove('hidden');
@@ -1861,6 +1870,7 @@
     function lockPrivateOwnerCrm() {
       ownerCrmUnlocked = false;
       hidePrivateOwnerArea();
+      refreshAllViews();
       showToast('Owner Area locked and hidden');
     }
 
@@ -2042,7 +2052,8 @@
       document.getElementById('headerLoggedSpend').textContent = formatKES(totalSpend);
 
       const badge = document.getElementById('headerUnlockBadge');
-      if (appState.unlockedPlans.bundle) badge.textContent = 'Bundle Unlocked ✓';
+      if (hasOwnerFullAccess()) badge.textContent = 'Owner Access ✓';
+      else if (appState.unlockedPlans.bundle) badge.textContent = 'Bundle Unlocked ✓';
       else if (appState.unlockedPlans.single || appState.unlockedPlans.ownerXlsx) badge.textContent = 'Toolkits Unlocked ✓';
       else badge.textContent = 'Pricing & Toolkits';
 
@@ -2080,6 +2091,7 @@
     }
 
     function getPdfCostLabel() {
+      if (hasOwnerFullAccess()) return 'Owner Unlimited ✓';
       if (appState.unlockedPlans.single || appState.unlockedPlans.bundle) return 'Unlimited PDFs ✓';
       return appState.freePdfUsed ? 'PDF KSh 350' : '1 Free PDF';
     }
@@ -2727,17 +2739,17 @@
 
     function renderToolkitsCards() {
       const left = appState.freePdfUsed ? 0 : 1;
-      document.getElementById('freePdfCounterLabel').textContent = `${left} of 1 Left`;
+      document.getElementById('freePdfCounterLabel').textContent = hasOwnerFullAccess() ? 'Owner Unlimited' : `${left} of 1 Left`;
 
-      const singleOk = appState.unlockedPlans.single || appState.unlockedPlans.bundle;
-      const ownerOk = appState.unlockedPlans.ownerXlsx || appState.unlockedPlans.bundle;
-      const bundleOk = appState.unlockedPlans.bundle;
+      const ownerAll = hasOwnerFullAccess();
+      const singleOk = ownerAll || appState.unlockedPlans.single || appState.unlockedPlans.bundle;
+      const ownerOk = ownerAll || appState.unlockedPlans.ownerXlsx || appState.unlockedPlans.bundle;
+      const bundleOk = ownerAll || appState.unlockedPlans.bundle;
 
       document.getElementById('toolkitAction-single').innerHTML = singleOk
         ? `<button type="button" onclick="exportPreliminaryPdf('full', true)" class="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer">Download PDF Report ✓</button>`
         : `<button type="button" onclick="openPaystackModal('single')" class="w-full py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-emerald-600 text-white text-xs font-semibold cursor-pointer">Unlock PDFs — KSh 350</button>`;
 
-    
       document.getElementById('toolkitAction-ownerXlsx').innerHTML = ownerOk
         ? `<button type="button" onclick="downloadOwnerTrackerXlsx()" class="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer">Download Owner .xlsx ✓</button>`
         : `<button type="button" onclick="openPaystackModal('ownerXlsx')" class="w-full py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-emerald-600 text-white text-xs font-semibold cursor-pointer">Unlock .xlsx — KSh 750</button>
@@ -2750,7 +2762,7 @@
     }
 
     function exportPreliminaryPdf(scope = 'full', bypassFree = false) {
-      const unlocked = bypassFree || appState.unlockedPlans.single || appState.unlockedPlans.bundle;
+      const unlocked = bypassFree || hasOwnerFullAccess() || appState.unlockedPlans.single || appState.unlockedPlans.bundle;
       if (!unlocked && appState.freePdfUsed) {
         showToast('1 Free PDF already used. Unlock unlimited PDFs for KSh 350.', true);
         openPaystackModal('single');
