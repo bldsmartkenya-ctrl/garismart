@@ -8,6 +8,10 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- SheetJS for real multi-tab offline .xlsx workbook downloads -->
   <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
+  <!-- Firebase Compat SDK (separate garismart-kenya project) -->
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
@@ -140,6 +144,9 @@
           <button type="button" onclick="switchTab('partners')" class="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white text-xs font-semibold border border-slate-800 transition cursor-pointer">
             For Partners
           </button>
+          <button type="button" id="authAccountBtn" onclick="handleAuthButtonClick()" class="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-emerald-300 text-xs font-semibold border border-emerald-500/40 transition cursor-pointer">
+            Sign in to Save
+          </button>
           <a id="previewBackToBuildSmart" href="/" class="hidden px-2.5 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-xs font-semibold border border-amber-400/30 transition">
             ← BuildSmart
           </a>
@@ -218,6 +225,9 @@
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
+            <span id="ownerCloudStatus" class="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700">
+              Local device mode
+            </span>
             <button type="button" onclick="downloadOwnerCrmXlsx()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer">
               Download Customer List (.xlsx)
             </button>
@@ -1408,16 +1418,18 @@
   <!-- ======================================================================= -->
   <script>
     // =========================================================================
-    // OWNER SETTINGS — KEPT INTACT (UPDATE BEFORE HOSTING ON YOUR OWN DOMAIN)
+    // OWNER SETTINGS — UPDATE PASSCODE & PAYSTACK BUNDLE LINK BEFORE PUBLISHING
     // =========================================================================
     const GARISMART_SETTINGS = {
       // 1. Secret passcode to unlock the hidden Owner Area (?admin=1 or Ctrl+Shift+A)
       ownerPasscode: 'Qwerty12@#',
-      // 2. Your WhatsApp number in international format (254...)
+      // 2. Owner Google accounts allowed to read all customer leads/orders in Firestore
+      ownerEmails: ['mainaterry29@gmail.com', 'bldsmartkenya@gmail.com'],
+      // 3. Your WhatsApp number in international format (254...)
       whatsappSupport: '254740692214',
-      // 3. Your GariSmart website address once hosted
-      siteUrl: 'https://garismart.co.ke',
-      // 4. Your Paystack Payment Links (create a KSh 1,950 link in Paystack and paste into "bundle")
+      // 4. Your live GariSmart website address
+      siteUrl: 'https://garismart.pages.dev',
+      // 5. Your Paystack Payment Links (create a KSh 1,950 link in Paystack and paste into "bundle")
       paystackLinks: {
         single: 'https://paystack.shop/pay/hqopc4i7va',
         ownerXlsx: 'https://paystack.shop/pay/6j4gat54-m',
@@ -1425,9 +1437,25 @@
       }
     };
 
+    // Separate Firebase project (garismart-kenya — kept completely separate from BuildSmart)
+    const GARISMART_FIREBASE_CONFIG = {
+      apiKey: 'AIzaSyCgdYXpRGnJMFO3HtDZESq2IWzbc_vRtT4',
+      authDomain: 'garismart-kenya.firebaseapp.com',
+      projectId: 'garismart-kenya',
+      storageBucket: 'garismart-kenya.firebasestorage.app',
+      messagingSenderId: '449927459723',
+      appId: '1:449927459723:web:c9402fba71da881668758e',
+      measurementId: 'G-NFHT06B988'
+    };
+
     const STORAGE_KEY = 'garismart_kenya_calm_v2';
     let ownerAreaVisible = false;
     let ownerCrmUnlocked = false;
+    let fbAuth = null;
+    let fbDb = null;
+    let currentUser = null;
+    let cloudSyncTimer = null;
+    let ownerCloudLoaded = false;
 
     function getFutureDate(days) {
       const d = new Date();
@@ -1548,6 +1576,177 @@
       } catch (e) {
         console.warn('Could not save locally', e);
       }
+      scheduleCloudWorkspaceSync();
+    }
+
+    function isOwnerSignedIn() {
+      if (!currentUser || !currentUser.email) return false;
+      return GARISMART_SETTINGS.ownerEmails.includes(currentUser.email.toLowerCase());
+    }
+
+    function updateAuthHeaderButton() {
+      const btn = document.getElementById('authAccountBtn');
+      if (!btn) return;
+      if (currentUser) {
+        const firstName = (currentUser.displayName || currentUser.email || 'Account').split(' ')[0];
+        btn.textContent = `${firstName} • Cloud ✓`;
+        btn.className = 'px-2.5 py-1.5 rounded-xl bg-emerald-950 hover:bg-emerald-900 text-emerald-300 text-xs font-semibold border border-emerald-500/50 transition cursor-pointer';
+      } else {
+        btn.textContent = 'Sign in to Save';
+        btn.className = 'px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-emerald-300 text-xs font-semibold border border-emerald-500/40 transition cursor-pointer';
+      }
+    }
+
+    function handleAuthButtonClick() {
+      if (!fbAuth) {
+        showToast('Cloud sign-in is unavailable offline. Changes still save on this device.', true);
+        return;
+      }
+      if (currentUser) {
+        if (confirm(`Signed in as ${currentUser.email || currentUser.displayName}. Sign out?`)) {
+          fbAuth.signOut().then(() => {
+            ownerCloudLoaded = false;
+            showToast('Signed out');
+          });
+        }
+        return;
+      }
+      const provider = new firebase.auth.GoogleAuthProvider();
+      fbAuth.signInWithPopup(provider).catch((err) => {
+        console.warn('Google sign-in error:', err);
+        if (err && err.code === 'auth/unauthorized-domain') {
+          showToast('Add this website domain in Firebase Authentication -> Authorized domains.', true);
+        } else if (err && err.code !== 'auth/popup-closed-by-user') {
+          showToast('Could not finish Google sign-in. Try again.', true);
+        }
+      });
+    }
+
+    function scheduleCloudWorkspaceSync() {
+      if (!fbDb || !currentUser) return;
+      clearTimeout(cloudSyncTimer);
+      cloudSyncTimer = setTimeout(() => {
+        fbDb.collection('users').doc(currentUser.uid).set({
+          uid: currentUser.uid,
+          email: currentUser.email || '',
+          displayName: currentUser.displayName || 'GariSmart Driver',
+          activeVehicleId: appState.activeVehicleId,
+          freePdfUsed: Boolean(appState.freePdfUsed),
+          unlockedPlans: {
+            single: Boolean(appState.unlockedPlans.single),
+            ownerXlsx: Boolean(appState.unlockedPlans.ownerXlsx),
+            bundle: Boolean(appState.unlockedPlans.bundle)
+          },
+          vehicles: appState.vehicles,
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+        }, { merge: true }).catch((err) => {
+          console.warn('Cloud save paused:', err && err.message ? err.message : err);
+        });
+      }, 600);
+    }
+
+    async function loadUserWorkspaceFromCloud(user) {
+      if (!fbDb || !user) return;
+      try {
+        const docSnap = await fbDb.collection('users').doc(user.uid).get();
+        if (docSnap.exists) {
+          const data = docSnap.data() || {};
+          if (Array.isArray(data.vehicles) && data.vehicles.length) {
+            appState.vehicles = data.vehicles;
+            appState.activeVehicleId = data.activeVehicleId || data.vehicles[0].id;
+          }
+          if (data.freePdfUsed) appState.freePdfUsed = true;
+          if (data.unlockedPlans) {
+            appState.unlockedPlans.single = appState.unlockedPlans.single || Boolean(data.unlockedPlans.single);
+            appState.unlockedPlans.ownerXlsx = appState.unlockedPlans.ownerXlsx || Boolean(data.unlockedPlans.ownerXlsx);
+            appState.unlockedPlans.bundle = appState.unlockedPlans.bundle || Boolean(data.unlockedPlans.bundle);
+          }
+        } else {
+          scheduleCloudWorkspaceSync();
+        }
+
+        const ordersSnap = await fbDb.collection('orders').where('uid', '==', user.uid).get();
+        ordersSnap.forEach((doc) => {
+          const o = doc.data() || {};
+          if (o.status === 'claimed') {
+            appState.unlockedPlans.single = true;
+            if (Number(o.amount) >= 750) appState.unlockedPlans.ownerXlsx = true;
+            if (Number(o.amount) >= 1500) appState.unlockedPlans.bundle = true;
+          }
+        });
+
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
+        } catch (e) {}
+        refreshAllViews();
+        showToast(`Synced cars & unlocks for ${(user.displayName || user.email || 'your account').split(' ')[0]}`);
+      } catch (err) {
+        console.warn('Firestore user sync note:', err && err.message ? err.message : err);
+      }
+    }
+
+    async function loadOwnerCloudData() {
+      const statusEl = document.getElementById('ownerCloudStatus');
+      if (!fbDb || !ownerCrmUnlocked) return;
+      if (!isOwnerSignedIn()) {
+        if (statusEl) {
+          statusEl.textContent = 'Sign in with owner Google account to load cloud leads';
+        }
+        return;
+      }
+      try {
+        const [ordersSnap, leadsSnap] = await Promise.all([
+          fbDb.collection('orders').limit(100).get(),
+          fbDb.collection('leads').limit(100).get()
+        ]);
+        const cloudOrders = [];
+        ordersSnap.forEach((d) => cloudOrders.push({ id: d.id, ...d.data() }));
+        const cloudLeads = [];
+        leadsSnap.forEach((d) => cloudLeads.push({ id: d.id, ...d.data() }));
+
+        if (cloudOrders.length) {
+          const seen = new Set(cloudOrders.map((x) => x.id));
+          appState.orders = [...cloudOrders, ...appState.orders.filter((x) => !seen.has(x.id) && !String(x.id).startsWith('ord-1'))];
+        }
+        if (cloudLeads.length) {
+          const seenL = new Set(cloudLeads.map((x) => x.id));
+          appState.leads = [...cloudLeads, ...appState.leads.filter((x) => !seenL.has(x.id) && !String(x.id).startsWith('ld-'))];
+        }
+        ownerCloudLoaded = true;
+        if (statusEl) {
+          statusEl.textContent = `Cloud synced (${cloudOrders.length} orders, ${cloudLeads.length} requests)`;
+        }
+        renderPrivateOwnerCrm();
+      } catch (err) {
+        console.warn('Owner cloud fetch note:', err && err.message ? err.message : err);
+        if (statusEl) {
+          statusEl.textContent = 'Publish Firestore rules to sync cloud leads';
+        }
+      }
+    }
+
+    function initFirebaseWorkspace() {
+      try {
+        if (typeof firebase === 'undefined') return;
+        const app = firebase.apps && firebase.apps.length
+          ? firebase.app()
+          : firebase.initializeApp(GARISMART_FIREBASE_CONFIG);
+        fbAuth = firebase.auth(app);
+        fbDb = firebase.firestore(app);
+        fbAuth.onAuthStateChanged((user) => {
+          currentUser = user || null;
+          updateAuthHeaderButton();
+          if (currentUser) {
+            loadUserWorkspaceFromCloud(currentUser);
+            if (ownerCrmUnlocked) loadOwnerCloudData();
+          } else {
+            const statusEl = document.getElementById('ownerCloudStatus');
+            if (statusEl) statusEl.textContent = 'Local device mode';
+          }
+        });
+      } catch (err) {
+        console.warn('Firebase init skipped:', err);
+      }
     }
 
     function getActiveVehicle() {
@@ -1651,6 +1850,7 @@
         errBox.classList.add('hidden');
         document.getElementById('ownerPasscodeInput').value = '';
         showPrivateOwnerGate();
+        loadOwnerCloudData();
         showToast('Owner Area unlocked');
       } else {
         errBox.textContent = 'Wrong passcode. Check GARISMART_SETTINGS.ownerPasscode in the file.';
@@ -2537,6 +2737,7 @@
         ? `<button type="button" onclick="exportPreliminaryPdf('full', true)" class="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer">Download PDF Report ✓</button>`
         : `<button type="button" onclick="openPaystackModal('single')" class="w-full py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-emerald-600 text-white text-xs font-semibold cursor-pointer">Unlock PDFs — KSh 350</button>`;
 
+    
       document.getElementById('toolkitAction-ownerXlsx').innerHTML = ownerOk
         ? `<button type="button" onclick="downloadOwnerTrackerXlsx()" class="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer">Download Owner .xlsx ✓</button>`
         : `<button type="button" onclick="openPaystackModal('ownerXlsx')" class="w-full py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-emerald-600 text-white text-xs font-semibold cursor-pointer">Unlock .xlsx — KSh 750</button>
@@ -2712,17 +2913,26 @@
     }
 
     function recordCheckoutAttempt(planKey, amount, label) {
-      appState.orders.unshift({
+      const orderRec = {
         id: 'ord-' + Date.now(),
+        uid: currentUser ? currentUser.uid : '',
         receipt: 'PENDING-PAYSTACK',
         plan: label,
-        amount,
-        contact: 'Checkout opened',
+        amount: Number(amount) || 0,
+        contact: currentUser && currentUser.email ? currentUser.email : 'Checkout opened',
         partner: appState.activePartner || 'DIRECT',
+        status: 'pending',
         date: new Date().toISOString().split('T')[0]
-      });
+      };
+      appState.orders.unshift(orderRec);
       saveState();
       renderPrivateOwnerCrm();
+      if (fbDb) {
+        fbDb.collection('orders').doc(orderRec.id).set({
+          ...orderRec,
+          createdAt: firebase.firestore.FieldValue.serverTimestamp()
+        }).catch(() => {});
+      }
     }
 
     function unlockWithPaidCode(e) {
@@ -2744,17 +2954,27 @@
         appState.unlockedPlans.ownerXlsx = true;
       }
 
-      appState.orders.unshift({
+      const orderRec = {
         id: 'ord-' + Date.now(),
+        uid: currentUser ? currentUser.uid : '',
         receipt: code.toUpperCase().slice(0, 24),
         plan: label,
-        amount,
-        contact: code,
+        amount: Number(amount) || 0,
+        contact: code.slice(0, 120),
         partner: appState.activePartner || 'DIRECT',
+        status: 'claimed',
         date: new Date().toISOString().split('T')[0]
-      });
+      };
+      appState.orders.unshift(orderRec);
 
       saveState();
+      if (fbDb) {
+        fbDb.collection('orders').doc(orderRec.id).set({
+          ...orderRec,
+          createdAt: firebase.firestore.FieldValue.serverTimestamp()
+        }).catch(() => {});
+      }
+
       closeModal('paystackModal');
       renderHeaderBar();
       renderGarageTab();
@@ -2763,23 +2983,39 @@
       showToast(`Unlocked ${label}`);
     }
 
-    function recoverReceipt(e) {
+    async function recoverReceipt(e) {
       e.preventDefault();
       const q = document.getElementById('recoveryCodeInput').value.trim().toLowerCase();
-      const found = appState.orders.find(o =>
+      let found = appState.orders.find(o =>
         o.receipt.toLowerCase() === q || (o.contact && o.contact.toLowerCase().includes(q))
       );
+
+      if (!found && fbDb && currentUser) {
+        try {
+          const snap = await fbDb.collection('orders').where('uid', '==', currentUser.uid).get();
+          snap.forEach((d) => {
+            const o = d.data() || {};
+            if (
+              (o.receipt && o.receipt.toLowerCase() === q) ||
+              (o.contact && o.contact.toLowerCase().includes(q))
+            ) {
+              found = o;
+            }
+          });
+        } catch (err) {}
+      }
+
       if (found) {
         appState.unlockedPlans.single = true;
         appState.unlockedPlans.ownerXlsx = true;
-        if (found.amount >= 1500) appState.unlockedPlans.bundle = true;
+        if (Number(found.amount) >= 1500) appState.unlockedPlans.bundle = true;
         saveState();
         renderHeaderBar();
         renderGarageTab();
         renderToolkitsCards();
-        showToast('Purchase restored on this device.');
+        showToast('Purchase restored to your account.');
       } else {
-        showToast('No matching payment found on this device. Message support on WhatsApp with your M-Pesa message.', true);
+        showToast('No matching payment found. Sign in with the Google account you used or message us on WhatsApp.', true);
       }
     }
 
@@ -2817,16 +3053,24 @@
     }
 
     function addPartnerLead(service, car, contact) {
-      appState.leads.unshift({
+      const leadRec = {
         id: 'ld-' + Date.now(),
-        service,
-        car,
-        contact,
+        uid: currentUser ? currentUser.uid : '',
+        service: String(service || '').slice(0, 80),
+        car: String(car || '').slice(0, 120),
+        contact: String(contact || '').slice(0, 120),
         partner: appState.activePartner || 'DIRECT',
         date: new Date().toISOString().split('T')[0]
-      });
+      };
+      appState.leads.unshift(leadRec);
       saveState();
       renderPrivateOwnerCrm();
+      if (fbDb) {
+        fbDb.collection('leads').doc(leadRec.id).set({
+          ...leadRec,
+          createdAt: firebase.firestore.FieldValue.serverTimestamp()
+        }).catch(() => {});
+      }
       showToast('Callback request saved');
     }
 
@@ -2947,6 +3191,7 @@
       refreshAllViews();
       switchTab('start');
       checkOwnerCrmTriggerFromUrl();
+      initFirebaseWorkspace();
     });
   </script>
 </body>
